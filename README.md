@@ -62,3 +62,17 @@ These are declared in `pyproject.toml`; install them with the package using `pip
 Transfer-free-energy ligand and solvent structures may be supplied as `.sdf.gz`. CADDForge expands
 them in job-local runtime scratch before the QM workflow starts and preserves the original paths in
 saved configuration.
+
+## Continuous integration and releases
+
+`.github/workflows/release.yml` builds a wheel and source archive, validates
+metadata, and tests the installed wheel on Linux with Python 3.10 and 3.12.
+The lightweight test selection is recorded in `scripts/ci_tests.json`;
+external scientific engines are validated separately.
+
+Pushing a matching `v*` release tag publishes the tested artifacts to PyPI.
+Branch pushes, pull requests and manual runs never publish. Configure a
+PyPI Trusted Publisher for the `idorsia` repository, `release.yml` workflow
+and `pypi` environment before pushing release tags. Runtime CADDForge
+dependencies must already be available publicly; publish core first,
+and publish docking/descriptors before MD.
