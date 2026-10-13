@@ -15,7 +15,7 @@ dependencies = [
   "pyocl-idor>=0.8.3",
   "pyscf==2.9.0",
   "rdkit>=2024.03.1",
-  "opencosmorspy @ git+https://github.com/TUHH-TVT/openCOSMO-RS_py.git@64e42bbfa1d9eda93714d7a346d5cbfdeb8dc5d1",
+  "caddforge-opencosmors==0.0.1",
 ]
 dynamic = ["version"]
 authors = [
@@ -26,9 +26,6 @@ license = { text = "MIT" }
 
 [project.entry-points."caddforge.tools"]
 qm-transfer-free-energy = "cadd_qm.tool:TransferFreeEnergyTool"
-
-[tool.hatch.metadata]
-allow-direct-references = true
 
 [tool.hatch.version]
 source = "vcs"
