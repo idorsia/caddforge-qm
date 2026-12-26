@@ -79,7 +79,7 @@ and publish docking/descriptors before MD.
 
 ## Host transfer contract (unreleased)
 
-With Host-enabled Core, bind one single-record SDF each to `ligand` and
+With Host-enabled Core, bind one single-record SDF with explicit hydrogen atoms each to `ligand` and
 `solvent` (organic). The engine generates conformers. The compute backend
 is separate from `cosmo_backend`. Both methods require Java 21 on PATH,
 JAVA_HOME, PyOCL and the installed QM dependencies including PySCF 2.9.0.
@@ -101,4 +101,4 @@ Core retains its separate canonical record.
 
 Run `QM_NATIVE_TESTS=1 python -m pytest tests/test_host_transfer.py` with
 the installed wheels and both engines for a methane/ethanol smoke test.
-The minimal basis and disabled optimization are for testing only.
+With optimization enabled, BP86/def2-SVP supplies the optimized geometry and single points retain def2-SVP with the selected functional. The report distinguishes the requested basis from the effective one. Disable optimization for a custom basis. The minimal basis used in the unoptimized test is for testing only.

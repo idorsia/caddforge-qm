@@ -16,7 +16,12 @@ import pytest
 from rdkit import Chem
 
 pytest.importorskip("caddforge.host", reason="Published Core without the Host API")
-from caddforge.host.conformance import Client, check_descriptor, check_review
+from caddforge.host.conformance import (
+    Client,
+    check_descriptor,
+    check_review,
+    check_results,
+)
 
 
 def _upload(client: Client, smiles: str, count: int = 1) -> list[str]:
@@ -79,7 +84,8 @@ def test_transfer_contract(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "method", ["dft", "xtb"] if os.environ.get("QM_NATIVE_TESTS") == "1" else []
 )
-def test_native(tmp_path: Path, method: str) -> None:
+@pytest.mark.parametrize("optimize", [True, False])
+def test_native(tmp_path: Path, method: str, optimize: bool) -> None:
     client = Client(
         sys.executable, {**os.environ, "CADDFORGE_HOST_ROOT": str(tmp_path / "state")}
     )
@@ -90,8 +96,8 @@ def test_native(tmp_path: Path, method: str) -> None:
         "standard_state": "c",
         "temperature_K": 298.15,
         "solvent_density_g_ml": 0.789,
-        "basis": "sto-3g",
-        "do_geomopt": False,
+        "basis": "def2-TZVP" if optimize else "sto-3g",
+        "do_geomopt": optimize,
     }
     review = check_review(client, tool, inputs, settings)
     job = client.call(
@@ -100,7 +106,7 @@ def test_native(tmp_path: Path, method: str) -> None:
         review=review["review"],
         fingerprint=review["fingerprint"],
     )["job"]
-    for _ in range(90):
+    for _ in range(300):
         status = client.call("status", job=job)["status"]
         if status not in ("PENDING", "RUNNING"):
             break
@@ -111,13 +117,22 @@ def test_native(tmp_path: Path, method: str) -> None:
     artifacts = {}
     for row in page["rows"]:
         if row["kind"] == "artifact":
+            if row["name"] == "cosmo_surfaces_dir":
+                assert not row["available"]
+                continue
             asset = row["asset"]
             data = base64.b64decode(
                 client.call("download", handle=asset["handle"])["data"]
             )
             assert hashlib.sha256(data).hexdigest() == asset["sha256"]
             artifacts[row["name"]] = data
+    check_results(
+        client, job, review["snapshot"], {**artifacts, "cosmo_surfaces_dir": None}
+    )
     report = json.loads(artifacts["results_json"])
+    assert report["basis"] == (
+        ("def2-SVP" if optimize else "sto-3g") if method == "dft" else None
+    )
     assert report["compute_backend"] == "local"
     for key in (
         "cosmo_backend",
@@ -214,3 +229,53 @@ def test_reference(
         workflow._result_payload(
             transfer, tmp_path / "output", tmp_path / "bad.zip", "local"
         )
+
+
+@pytest.mark.parametrize("role", ["ligand", "solvent"])
+def test_explicit_atoms_required(role: str, tmp_path: Path) -> None:
+    from cadd_qm.host import inspect_input
+
+    path = tmp_path / "implicit.sdf"
+    path.write_text(Chem.MolToMolBlock(Chem.MolFromSmiles("CCO")) + "$$$$\n")
+    with pytest.raises(ValueError, match="Explicit hydrogens"):
+        inspect_input(role, path, 0, {})
+
+
+def test_pipeline_outputs(tmp_path: Path) -> None:
+    from caddforge.core.job import JobStatus
+    from caddforge.core.result import Result
+    from caddforge.pipeline.executor import PipelineExecutor
+    from caddforge.pipeline.spec import PipelineSpec, PipelineStageSpec
+    from cadd_qm.tool import TransferFreeEnergyTool
+
+    stage = PipelineStageSpec(id="qm", tool="qm/transfer-free-energy")
+    executor = PipelineExecutor(PipelineSpec(stages=[stage]))
+    paths = {
+        key: tmp_path / key
+        for key in ("results_json", "cosmo_surfaces_dir", "cosmo_surfaces_zip")
+    }
+    result = Result(
+        job_id="example",
+        tool_name="transfer-free-energy",
+        status=JobStatus.COMPLETED,
+        paths=paths,
+    )
+    artifacts = executor._artifacts_from_result(stage, result, TransferFreeEnergyTool())
+    assert {name: a.path for name, a in artifacts.items()} == paths
+
+
+def test_solvent_embedding_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from cadd_qm.cosmors.engine import AllChem, CosmoRSEngine
+
+    path = tmp_path / "explicit.sdf"
+    Chem.MolToMolFile(Chem.AddHs(Chem.MolFromSmiles("C")), str(path))
+    engine = CosmoRSEngine(
+        ligand_sdf=path, solvent_sdf=path, workdir=tmp_path, cache_dir=tmp_path
+    )
+    before = engine.ligand_rdkit
+    monkeypatch.setattr(AllChem, "EmbedMultipleConfs", lambda *args, **kwargs: [])
+    with pytest.raises(ValueError, match="solvent"):
+        engine._create_conformers(engine.solvent_rdkit)
+    assert engine.ligand_rdkit is before

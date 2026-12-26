@@ -83,14 +83,16 @@ INPUTS = tuple(
         semantics=InputSemantics(
             role,
             ("sdf",),
-            constraints=("One molecule per SDF. Conformers are regenerated.",),
+            constraints=(
+                "One molecule with explicit hydrogens per SDF. Conformers are regenerated.",
+            ),
         ),
     )
     for role in ("ligand", "solvent")
 )
 OUTPUTS = (
     OutputPort(
-        "transfer",
+        "results_json",
         ArtifactKind.FILE,
         "results_json",
         description="Water to organic solvent at solute mole fraction 1e-9, pure component reference. Report includes temperature, state, density and relative gas energies in J/mol.",
@@ -99,11 +101,19 @@ OUTPUTS = (
         ),
     ),
     OutputPort(
-        "surfaces",
+        "cosmo_surfaces_zip",
         ArtifactKind.FILE,
         "cosmo_surfaces_zip",
         description="COSMO files for water, organic solvent and ordered ligand conformers. SHA-256 hashes in transfer report.",
         semantics=OutputSemantics("cosmo_surfaces", "zip", "artifact"),
+    ),
+    OutputPort(
+        "cosmo_surfaces_dir",
+        ArtifactKind.DIRECTORY,
+        "cosmo_surfaces_dir",
+        required=False,
+        description="Local pipeline directory. Download cosmo_surfaces_zip for portable access.",
+        semantics=OutputSemantics("local_surfaces", "directory", "artifact"),
     ),
 )
 
@@ -116,6 +126,12 @@ def inspect_input(name: str, path: Path, index: int, settings: dict[str, Any]) -
         and readiness(Requirements(local=(XTB,)), "local").status != "ready"
     ):
         raise ValueError("Install xtb on PATH for cosmo_backend=xtb")
+    if (
+        settings.get("cosmo_backend", "dft") == "dft"
+        and settings.get("do_geomopt", True)
+        and settings.get("basis", "def2-TZVP") not in ("def2-TZVP", "def2-SVP")
+    ):
+        raise ValueError("Disable optimization to customize the DFT basis")
     if Path(path).suffix.lower() != ".sdf":
         raise ValueError("Expected an SDF")
     with Path(path).open("rb") as stream:
@@ -123,4 +139,6 @@ def inspect_input(name: str, path: Path, index: int, settings: dict[str, Any]) -
         molecule = next(records, None)
         if not molecule or not molecule.GetNumAtoms() or any(True for _ in records):
             raise ValueError(f"Expected exactly one molecule for {name}")
+        if Chem.AddHs(molecule).GetNumAtoms() != molecule.GetNumAtoms():
+            raise ValueError(f"Explicit hydrogens required for {name}")
     return Item(format="sdf", records=(f"{name}-1",))

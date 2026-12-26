@@ -30,7 +30,10 @@ class CosmoRSConfig(BaseConfig):
     ligand_sdf: Path = Field(..., description="Path to the ligand SDF file.")
     solvent_sdf: Path = Field(..., description="Path to the solvent SDF file.")
     n_confs: int = Field(1, ge=1, description="Number of conformers to generate.")
-    basis: str = Field("def2-TZVP", description="Basis set for DFT calculations.")
+    basis: str = Field(
+        "def2-TZVP",
+        description="DFT basis without optimization. Optimized calculations always use def2-SVP, including single points.",
+    )
     xc: str = Field("BP86", description="Exchange-correlation functional.")
     par_model: str = Field(
         "default_turbomole", description="COSMO-RS parameter model to use."
@@ -221,7 +224,13 @@ class CosmoRSWorkflow(Workflow):
             if transfer.standard_state == "c"
             else 0.0,
             "par_model": self.config.par_model,
-            "basis": self.config.basis if transfer.cosmo_backend == "dft" else None,
+            "requested_basis": self.config.basis,
+            "basis": ("def2-SVP" if self.config.do_geomopt else self.config.basis)
+            if transfer.cosmo_backend == "dft"
+            else None,
+            "optimization_xc": "BP86"
+            if self.config.do_geomopt and transfer.cosmo_backend == "dft"
+            else None,
             "xc": self.config.xc if transfer.cosmo_backend == "dft" else None,
             "do_geomopt": self.config.do_geomopt,
             "do_spin_probe": self.config.do_spin_probe,
@@ -312,7 +321,16 @@ class CosmoRSWorkflow(Workflow):
                 status=status,
                 metrics=metrics,
                 paths=paths,
-                extra=payload,
+                extra={
+                    **payload,
+                    "solute_cosmo_files": [
+                        str(cosmo_dir / name) for name in payload["solute_cosmo_files"]
+                    ],
+                    "solvent_cosmo_file": str(
+                        cosmo_dir / payload["solvent_cosmo_file"]
+                    ),
+                    "water_cosmo_file": str(cosmo_dir / payload["water_cosmo_file"]),
+                },
             )
         except Exception as exc:  # pragma: no cover - defensive guard
             error = exc
