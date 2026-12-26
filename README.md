@@ -1,7 +1,7 @@
 # CADDForge QM Tool
 
 Install this plugin with `python -m pip install caddforge-qm`. It depends directly
-on `caddforge-core>=0.23.0`; Python imports and CLI commands still use `caddforge`.
+on `caddforge-core>=0.27.0`; Python imports and CLI commands still use `caddforge`.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
@@ -77,7 +77,7 @@ and `pypi` environment before pushing release tags. Runtime CADDForge
 dependencies must already be available publicly; publish core first,
 and publish docking/descriptors before MD.
 
-## Host transfer contract (unreleased)
+## Host transfer contract
 
 With Host-enabled Core, bind one single-record SDF with explicit hydrogen atoms each to `ligand` and
 `solvent` (organic). The engine generates conformers. The compute backend

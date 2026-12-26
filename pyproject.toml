@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
+requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
@@ -8,7 +8,7 @@ description = "Quantum mechanics workflows for the CADDForge toolbox."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "caddforge-core>=0.23.0",
+  "caddforge-core>=0.27.0",
   "geometric==1.1",
   "numpy>=1.26.0",
   "plotly==6.5.0",
@@ -17,7 +17,7 @@ dependencies = [
   "rdkit>=2024.03.1",
   "caddforge-opencosmors==0.0.1",
 ]
-dynamic = ["version"]
+version = "0.4.0"
 authors = [
   { name = "Manuel Sellner", email = "manuel.sellner@idorsia.com" },
   { name = "Christoph Sager", email = "christoph.sager@idorsia.com" },
@@ -26,9 +26,6 @@ license = { text = "MIT" }
 
 [project.entry-points."caddforge.tools"]
 qm-transfer-free-energy = "cadd_qm.tool:TransferFreeEnergyTool"
-
-[tool.hatch.version]
-source = "vcs"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cadd_qm"]
