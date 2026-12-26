@@ -8,7 +8,6 @@ import logging
 import math
 import os
 import pickle
-import shutil
 import subprocess
 import tempfile
 import uuid
@@ -19,6 +18,7 @@ from typing import Optional
 
 import numpy as np
 import pyocl
+from caddforge.core.filesystem import copy_verified
 from opencosmorspy import COSMORS as OpenCOSMORS
 from pyscf import dft, geomopt, gto
 from pyscf.solvent.cosmors import write_cosmo_file
@@ -146,7 +146,8 @@ class CosmoRSEngine:
         geom_hash = self._geom_hash(rdkit_molecule, conf_id)
         smiles = Chem.MolToSmiles(rdkit_molecule)  # type: ignore[arg-type]
         idcode = pyocl.convert.smiles_to_idcode(smiles)
-        return f"{self.cosmo_backend}-{idcode}-{geom_hash}-{self.xc}-{self.basis}"
+        return (f"{self.cosmo_backend}-{idcode}-{geom_hash}-{self.xc}-{self.basis}"
+                f"-opt{self.do_geomopt}-probe{self.do_spin_probe}")
 
     def _store_cosmo(
         self,
@@ -170,7 +171,7 @@ class CosmoRSEngine:
             return
 
         new_cosmo_file = self.cache_dir / f"{uuid.uuid4()}.cosmo"
-        shutil.copy2(cosmo_file, new_cosmo_file)
+        copy_verified(cosmo_file, new_cosmo_file)
         cosmo_map[identifier] = (new_cosmo_file.name, float(energy) if energy is not None else None)
         pickle.dump(cosmo_map, open(self.cache_index_path, "wb"))
 

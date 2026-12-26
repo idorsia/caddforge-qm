@@ -8,7 +8,7 @@ description = "Quantum mechanics workflows for the CADDForge toolbox."
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-  "caddforge-core>=0.21.0",
+  "caddforge-core>=0.23.0",
   "geometric==1.1",
   "numpy>=1.26.0",
   "plotly==6.5.0",

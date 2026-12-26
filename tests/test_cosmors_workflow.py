@@ -2,7 +2,6 @@ import json
 from pathlib import Path
 
 import pytest
-import sys
 
 
 def _write_stub_sdf(path: Path) -> None:
@@ -17,7 +16,6 @@ M  END
 
 
 def _load_workflow_modules():
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
     pytest.importorskip("pyscf")
     pytest.importorskip("rdkit")
     pytest.importorskip("pyocl")
