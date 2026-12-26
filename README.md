@@ -43,7 +43,7 @@ The workflow writes a standard run directory (`runs/<date>/<job-id>/`) with:
 - `results/transfer.json` plus copied `.cosmo` surfaces under `results/cosmo_surfaces/`
 
 ### COSMO backends
-- `dft` (default): PySCF BP86/def2-TZVP with COSMO surface generation.
+- `dft` (default) uses PySCF BP86/def2-SVP with optimization. Without optimization the configured basis applies (default def2-TZVP).
 - `xtb`: GFN2-xTB with ddCOSMO(TM, ε=∞) and Turbomole-style COSMO files.
 The compute backend (`backend` in the shared BaseConfig: local/slurm) remains independent of `cosmo_backend`.
 
