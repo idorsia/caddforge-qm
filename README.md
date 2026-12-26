@@ -1,7 +1,7 @@
 # CADDForge QM Tool
 
 Install this plugin with `python -m pip install caddforge-qm`. It depends directly
-on `caddforge-core>=0.21.0`; Python imports and CLI commands still use `caddforge`.
+on `caddforge-core>=0.23.0`; Python imports and CLI commands still use `caddforge`.
 For the complete public toolbox, including user-facing extras, install
 `python -m pip install caddforge`. When migrating an existing environment, uninstall
 the former `caddforge` core distribution before installing renamed core and updated plugins.
@@ -40,10 +40,10 @@ caddforge show-config qm transfer-free-energy   # prints an example dict
 The workflow writes a standard run directory (`runs/<date>/<job-id>/`) with:
 - `config.json` and `metadata.json`
 - `stdout.log`
-- `results/results.json` plus copied `.cosmo` surfaces under `results/cosmo_surfaces/`
+- `results/transfer.json` plus copied `.cosmo` surfaces under `results/cosmo_surfaces/`
 
 ### COSMO backends
-- `dft` (default): PySCF BP86/def2-TZVP with COSMO surface generation.
+- `dft` (default) uses PySCF BP86/def2-SVP with optimization. Without optimization the configured basis applies (default def2-TZVP).
 - `xtb`: GFN2-xTB with ddCOSMO(TM, ε=∞) and Turbomole-style COSMO files.
 The compute backend (`backend` in the shared BaseConfig: local/slurm) remains independent of `cosmo_backend`.
 
@@ -76,3 +76,29 @@ PyPI Trusted Publisher for the `idorsia` repository, `release.yml` workflow
 and `pypi` environment before pushing release tags. Runtime CADDForge
 dependencies must already be available publicly; publish core first,
 and publish docking/descriptors before MD.
+
+## Host transfer contract (unreleased)
+
+With Host-enabled Core, bind one single-record SDF with explicit hydrogen atoms each to `ligand` and
+`solvent` (organic). The engine generates conformers. The compute backend
+is separate from `cosmo_backend`. Both methods require Java 21 on PATH,
+JAVA_HOME, PyOCL and the installed QM dependencies including PySCF 2.9.0.
+The default `dft` method uses PySCF. Selecting `xtb` also requires xTB
+on PATH. General readiness lists it as optional and input validation
+checks the selected method. Executable and scratch paths remain host-owned.
+Core 0.23 or newer supplies verified file copies for ordinary CLI use.
+
+The `results_json` artifact reports water → organic transfer in kcal/mol
+at the recorded temperature in K, with pure-component reference and solute
+mole fraction 1e-9. The two ensemble energies are before conversion.
+For `x` (Raoult), subtract the water energy from the organic energy.
+For `c` (1 mol/L), add RT ln(c_water/c_organic), using temperature-dependent
+water density and the required positive organic density in g/mL. Pressure
+is recorded only. Relative gas energies (`deltaE_J`, J/mol) follow the
+ordered ligand files. Resolve all surface names inside `cosmo_surfaces_zip`
+or `results/cosmo_surfaces/` and check them against `surface_sha256`.
+Core retains its separate canonical record.
+
+Run `QM_NATIVE_TESTS=1 python -m pytest tests/test_host_transfer.py` with
+the installed wheels and both engines for a methane/ethanol smoke test.
+With optimization enabled, BP86/def2-SVP supplies the optimized geometry and single points retain def2-SVP with the selected functional. The report distinguishes the requested basis from the effective one. Disable optimization for a custom basis. The minimal basis used in the unoptimized test is for testing only.

@@ -76,6 +76,17 @@ jobs:
         run: python scripts/run_ci_tests.py
       - name: Check installed dependencies
         run: python -m pip check
+      - name: Check installed QM transfer with the frozen Host v1 client
+        env:
+          OPENBLAS_NUM_THREADS: '1'
+        run: |-
+          # Keep testing the public Core above while the Host API awaits release.
+          if ! python -c 'import caddforge.host' ; then
+            python -m pip --isolated install --force-reinstall --no-deps 'git+https://github.com/idorsia/caddforge-core.git@75d89d980465cf98c33314b91497abd911c88113'
+          fi
+          python -c 'import caddforge.host.conformance'
+          python -m pip check
+          python scripts/run_ci_tests.py
   publish:
     name: Publish to PyPI
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

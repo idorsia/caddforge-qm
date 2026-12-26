@@ -8,7 +8,6 @@ import logging
 import math
 import os
 import pickle
-import shutil
 import subprocess
 import tempfile
 import uuid
@@ -19,8 +18,10 @@ from typing import Optional
 
 import numpy as np
 import pyocl
+from caddforge.core.filesystem import copy_verified
 from opencosmorspy import COSMORS as OpenCOSMORS
-from pyscf import dft, geomopt, gto
+from pyscf import dft, gto
+from pyscf.geomopt import geometric_solver
 from pyscf.solvent.cosmors import write_cosmo_file
 from rdkit import Chem
 from rdkit.Chem import AllChem, Descriptors
@@ -146,7 +147,8 @@ class CosmoRSEngine:
         geom_hash = self._geom_hash(rdkit_molecule, conf_id)
         smiles = Chem.MolToSmiles(rdkit_molecule)  # type: ignore[arg-type]
         idcode = pyocl.convert.smiles_to_idcode(smiles)
-        return f"{self.cosmo_backend}-{idcode}-{geom_hash}-{self.xc}-{self.basis}"
+        return (f"{self.cosmo_backend}-{idcode}-{geom_hash}-{self.xc}-{self.basis}"
+                f"-opt{self.do_geomopt}-probe{self.do_spin_probe}")
 
     def _store_cosmo(
         self,
@@ -170,7 +172,7 @@ class CosmoRSEngine:
             return
 
         new_cosmo_file = self.cache_dir / f"{uuid.uuid4()}.cosmo"
-        shutil.copy2(cosmo_file, new_cosmo_file)
+        copy_verified(cosmo_file, new_cosmo_file)
         cosmo_map[identifier] = (new_cosmo_file.name, float(energy) if energy is not None else None)
         pickle.dump(cosmo_map, open(self.cache_index_path, "wb"))
 
@@ -236,6 +238,8 @@ class CosmoRSEngine:
         )  # type: ignore[arg-type]
         if len(ids) == 0:  # Confgen might fail for macrocycles
             self._log(f"No RDKit conformers generated. Falling back to pyocl.", level="info")
+            if mol is not self.ligand_rdkit:
+                raise ValueError("Cannot generate solvent conformers")
             mol, ids = self._create_conformers_pyocl(mol, n_conf * 200)
             self.ligand_rdkit = mol
             self._log(f"Generated {len(ids)} conformers with pyocl")
@@ -302,7 +306,7 @@ class CosmoRSEngine:
         mf.with_solvent.eps = float("inf")
 
         self._log("Optimizing geometry", "info")
-        mol_opt = geomopt.optimize(
+        converged, mol_opt = geometric_solver.kernel(
             mf,
             maxsteps=100,
             coordsys="dlc",
@@ -311,6 +315,8 @@ class CosmoRSEngine:
             tol_drms=3e-3,
             tol_maxd=5e-3,
         )
+        if not converged:
+            raise RuntimeError("COSMO geometry optimization did not converge")
         return mol_opt
 
     @suppress_pyscf_logs
@@ -327,6 +333,8 @@ class CosmoRSEngine:
         mf_gas.xc = self.xc
         e_gas: float = mf_gas.kernel()  # type: ignore[assignment]
 
+        if not mf_gas.converged:
+            raise RuntimeError("Gas single point did not converge")
         self._log("Running COSMO singlepoint", "info")
         mf_cos = dft.RKS(mol_opt) if mol_opt.spin == 0 else dft.UKS(mol_opt)
         mf_cos.xc = self.xc
@@ -334,6 +342,8 @@ class CosmoRSEngine:
         mf_cos.with_solvent.method = "COSMO"
         mf_cos.with_solvent.eps = float("inf")
         e_cosmo = mf_cos.kernel()
+        if not mf_cos.converged:
+            raise RuntimeError("COSMO single point did not converge")
 
         cosmo_path = self.workdir / f"{out_basename}-{conf_id}.cosmo"
         with cosmo_path.open("w") as handle:
@@ -431,7 +441,9 @@ class CosmoRSEngine:
             if res.returncode != 0:
                 raise RuntimeError(f"xTB geometry optimization failed in {subdir}.\n{res.stderr}")
             geom_xyz_raw = subdir / "xtbopt.xyz"
-            geom_xyz = self._sanitize_xtb_xyz(geom_xyz_raw if geom_xyz_raw.exists() else xyz_path, rdkit_mol, conf_id)
+            if not geom_xyz_raw.is_file() or (subdir / "NOT_CONVERGED").exists():
+                raise RuntimeError("xTB failed to produce a converged geometry")
+            geom_xyz = self._sanitize_xtb_xyz(geom_xyz_raw, rdkit_mol, conf_id)
         else:
             geom_xyz = xyz_path
 

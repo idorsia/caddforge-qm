@@ -4,21 +4,22 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
-
-from pydantic import Field, model_validator
+from zipfile import ZipFile
 
 from caddforge.config import BaseConfig
+from caddforge.core.execution import default_run_directory
+from caddforge.core.filesystem import copy_verified, file_sha256
 from caddforge.core.job import Job, JobStatus
 from caddforge.core.job_registry import record_job, update_status
 from caddforge.core.result import Result
 from caddforge.core.workflow import Workflow
+from pydantic import Field, model_validator
 
-from .engine import CosmoRSEngine, CosmoRSTransfer, DEFAULT_CACHE_ROOT
+from .engine import DEFAULT_CACHE_ROOT, CosmoRSEngine, CosmoRSTransfer
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +30,26 @@ class CosmoRSConfig(BaseConfig):
     ligand_sdf: Path = Field(..., description="Path to the ligand SDF file.")
     solvent_sdf: Path = Field(..., description="Path to the solvent SDF file.")
     n_confs: int = Field(1, ge=1, description="Number of conformers to generate.")
-    basis: str = Field("def2-TZVP", description="Basis set for DFT calculations.")
+    basis: str = Field(
+        "def2-TZVP",
+        description="DFT basis without optimization. Optimized calculations always use def2-SVP, including single points.",
+    )
     xc: str = Field("BP86", description="Exchange-correlation functional.")
-    par_model: str = Field("default_turbomole", description="COSMO-RS parameter model to use.")
-    do_geomopt: bool = Field(True, description="Optimize geometries before single-point calculations.")
-    temperature_K: float = Field(298.15, gt=0, description="Temperature in Kelvin.")
-    pressure_bar: float = Field(1.0, gt=0, description="Pressure in bar.")
+    par_model: str = Field(
+        "default_turbomole", description="COSMO-RS parameter model to use."
+    )
+    do_geomopt: bool = Field(
+        True, description="Optimize geometries before single-point calculations."
+    )
+    temperature_K: float = Field(
+        298.15, gt=0, allow_inf_nan=False, description="Temperature in Kelvin."
+    )
+    pressure_bar: float = Field(
+        1.0,
+        gt=0,
+        allow_inf_nan=False,
+        description="Recorded pressure in bar (unused by the transfer equation).",
+    )
     workdir: Path | None = Field(
         default=None,
         description="Optional scratch directory. Defaults to <run_dir>/workdir if not provided.",
@@ -43,9 +58,14 @@ class CosmoRSConfig(BaseConfig):
         default=None,
         description="Cache directory for COSMO surface reuse. Defaults to ~/.cache/caddforge/qm/cosmors.",
     )
-    do_spin_probe: bool = Field(False, description="Probe multiple spin states to pick the lowest-energy multiplicity.")
+    do_spin_probe: bool = Field(
+        False,
+        description="Probe multiple spin states to pick the lowest-energy multiplicity.",
+    )
     standard_state: str = Field(
-        "x", description="Standard state convention: 'x' (mole-fraction/Raoult) or 'c' (1 mol/L molarity)."
+        "x",
+        json_schema_extra={"enum": ["x", "c"]},
+        description="Standard state convention: 'x' (mole-fraction/Raoult) or 'c' (1 mol/L molarity).",
     )
     random_seed: int | None = Field(
         42,
@@ -55,10 +75,17 @@ class CosmoRSConfig(BaseConfig):
     solvent_density_g_ml: float | None = Field(
         default=None,
         gt=0,
+        allow_inf_nan=False,
         description="Density of the organic solvent in g/mL (required if standard_state='c').",
     )
-    cosmo_backend: str = Field("dft", description="Electronic structure backend for COSMO surfaces: 'dft' or 'xtb'.")
-    xtb_path: str = Field("xtb", description="Path to the xTB executable when backend='xtb'.")
+    cosmo_backend: str = Field(
+        "dft",
+        json_schema_extra={"enum": ["dft", "xtb"]},
+        description="Electronic structure backend for COSMO surfaces: 'dft' or 'xtb'.",
+    )
+    xtb_path: str = Field(
+        "xtb", description="Path to the xTB executable when backend='xtb'."
+    )
     verbose: bool = Field(True, description="Enable verbose logging inside the engine.")
 
     @model_validator(mode="after")
@@ -68,7 +95,9 @@ class CosmoRSConfig(BaseConfig):
         if self.cosmo_backend not in {"dft", "xtb"}:
             raise ValueError("cosmo_backend must be 'dft' or 'xtb'.")
         if self.standard_state == "c" and self.solvent_density_g_ml is None:
-            raise ValueError("solvent_density_g_ml is required when using the molarity standard state ('c').")
+            raise ValueError(
+                "solvent_density_g_ml is required when using the molarity standard state ('c')."
+            )
         if not self.ligand_sdf.exists():
             raise ValueError(f"Ligand SDF file not found: {self.ligand_sdf}")
         if not self.solvent_sdf.exists():
@@ -110,8 +139,7 @@ class CosmoRSWorkflow(Workflow):
     def _default_run_directory(self, job_id: str) -> Path:
         if self.config.run_directory:
             return Path(self.config.run_directory)
-        date_folder = datetime.utcnow().date().isoformat()
-        return Path("runs") / date_folder / job_id
+        return default_run_directory("runs", job_id)
 
     def prepare_job(self) -> Job:
         job_id = uuid4().hex
@@ -139,7 +167,10 @@ class CosmoRSWorkflow(Workflow):
 
     def _write_config(self, run_dir: Path) -> None:
         config_path = run_dir / "config.json"
-        config_path.write_text(json.dumps(self.config.model_dump(), indent=2, default=str), encoding="utf-8")
+        config_path.write_text(
+            json.dumps(self.config.model_dump(), indent=2, default=str),
+            encoding="utf-8",
+        )
 
     def _configure_logging(self, run_dir: Path) -> logging.Logger:
         log_path = run_dir / "stdout.log"
@@ -154,13 +185,57 @@ class CosmoRSWorkflow(Workflow):
         tool_logger.propagate = False
         return tool_logger
 
-    def _result_payload(self, transfer: CosmoRSTransfer, cosmo_dir: Path) -> dict[str, Any]:
-        copied_paths = {
-            "solute_cosmo_files": [str(cosmo_dir / path.name) for path in transfer.solute_cosmos],
-            "solvent_cosmo_file": str(cosmo_dir / transfer.solvent_cosmo.name),
-            "water_cosmo_file": str(cosmo_dir / transfer.water_cosmo.name),
+    def _result_payload(
+        self, transfer: CosmoRSTransfer, cosmo_dir: Path, archive: Path, backend: str
+    ) -> dict[str, Any]:
+        """Publish each role separately even when cache entries share a basename."""
+        if not transfer.n_conformers or not (
+            len(transfer.solute_cosmos)
+            == transfer.n_conformers
+            == len(transfer.deltaE_J)
+        ):
+            raise ValueError("Inconsistent ligand surface and energy counts")
+        cosmo_dir.mkdir(parents=True, exist_ok=True)
+        ligands = [f"ligand-{i + 1}.cosmo" for i in range(transfer.n_conformers)]
+        sources = {
+            "water.cosmo": transfer.water_cosmo,
+            "solvent.cosmo": transfer.solvent_cosmo,
+            **dict(zip(ligands, transfer.solute_cosmos)),
         }
+        hashes = {}
+        with ZipFile(archive, "w") as package:
+            for name, source in sources.items():
+                if not source.stat().st_size:
+                    raise ValueError(f"Empty surface for {name}")
+                target = cosmo_dir / name
+                copy_verified(source, target)
+                hashes[name] = file_sha256(target)
+                package.write(target, name)
         return {
+            "direction": "water_to_organic",
+            "reference": "pure_component",
+            "solute_mole_fraction": 1e-9,
+            "compute_backend": backend,
+            "temperature_K": self.config.temperature_K,
+            "pressure_bar_input_unused": self.config.pressure_bar,
+            "solvent_density_g_ml": self.config.solvent_density_g_ml,
+            "standard_state_correction_kcal_mol": transfer.delta_g_kcal_mol
+            - (transfer.g_org_kcal_mol - transfer.g_water_kcal_mol)
+            if transfer.standard_state == "c"
+            else 0.0,
+            "par_model": self.config.par_model,
+            "requested_basis": self.config.basis,
+            "basis": ("def2-SVP" if self.config.do_geomopt else self.config.basis)
+            if transfer.cosmo_backend == "dft"
+            else None,
+            "optimization_xc": "BP86"
+            if self.config.do_geomopt and transfer.cosmo_backend == "dft"
+            else None,
+            "xc": self.config.xc if transfer.cosmo_backend == "dft" else None,
+            "do_geomopt": self.config.do_geomopt,
+            "do_spin_probe": self.config.do_spin_probe,
+            "random_seed": self.config.random_seed,
+            "requested_conformers": self.config.n_confs,
             "delta_g_kcal_mol": transfer.delta_g_kcal_mol,
             "g_water_kcal_mol": transfer.g_water_kcal_mol,
             "g_org_kcal_mol": transfer.g_org_kcal_mol,
@@ -168,14 +243,12 @@ class CosmoRSWorkflow(Workflow):
             "cosmo_backend": transfer.cosmo_backend,
             "n_conformers": transfer.n_conformers,
             "deltaE_J": transfer.deltaE_J,
-            **copied_paths,
+            "deltaE_J_unit": "J/mol",
+            "surface_sha256": hashes,
+            "solute_cosmo_files": ligands,
+            "solvent_cosmo_file": "solvent.cosmo",
+            "water_cosmo_file": "water.cosmo",
         }
-
-    def _copy_cosmo_files(self, transfer: CosmoRSTransfer, dest_dir: Path) -> None:
-        dest_dir.mkdir(parents=True, exist_ok=True)
-        for src in [transfer.water_cosmo, transfer.solvent_cosmo, *transfer.solute_cosmos]:
-            if src.is_file():
-                shutil.copy2(src, dest_dir / src.name)
 
     def run(self, job: Job) -> Result:
         run_dir = job.run_directory or self._default_run_directory(job.id)
@@ -183,11 +256,16 @@ class CosmoRSWorkflow(Workflow):
         tool_logger = self._configure_logging(run_dir)
         started_at = datetime.utcnow()
         job.started_at = started_at
-        update_status(job.id, JobStatus.RUNNING, started_at=started_at, registry_path=self.config.registry_path)
+        update_status(
+            job.id,
+            JobStatus.RUNNING,
+            started_at=started_at,
+            registry_path=self.config.registry_path,
+        )
 
         results_dir = run_dir / "results"
         results_dir.mkdir(parents=True, exist_ok=True)
-        results_json_path = results_dir / "results.json"
+        results_json_path = results_dir / "transfer.json"
         cosmo_dir = results_dir / "cosmo_surfaces"
         result_obj: Result | None = None
         error: Exception | None = None
@@ -215,9 +293,11 @@ class CosmoRSWorkflow(Workflow):
                 random_seed=self.config.random_seed,
             )
             transfer = engine.run_transfer()
-            self._copy_cosmo_files(transfer, cosmo_dir)
-            payload = self._result_payload(transfer, cosmo_dir)
-            results_json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            archive = results_dir / "surfaces.zip"
+            payload = self._result_payload(transfer, cosmo_dir, archive, job.backend)
+            results_json_path.write_text(
+                json.dumps(payload, indent=2, allow_nan=False), encoding="utf-8"
+            )
 
             status = JobStatus.COMPLETED
             metrics: dict[str, float | int | str] = {
@@ -225,17 +305,32 @@ class CosmoRSWorkflow(Workflow):
                 "g_water_kcal_mol": transfer.g_water_kcal_mol,
                 "g_org_kcal_mol": transfer.g_org_kcal_mol,
                 "n_conformers": transfer.n_conformers,
-                "random_seed": self.config.random_seed if self.config.random_seed is not None else "none",
+                "random_seed": self.config.random_seed
+                if self.config.random_seed is not None
+                else "none",
                 "cosmo_backend": self.config.cosmo_backend,
             }
-            paths = {"results_json": results_json_path, "cosmo_surfaces_dir": cosmo_dir}
+            paths = {
+                "results_json": results_json_path,
+                "cosmo_surfaces_dir": cosmo_dir,
+                "cosmo_surfaces_zip": archive,
+            }
             result_obj = Result(
                 job_id=job.id,
                 tool_name=self.tool_name,
                 status=status,
                 metrics=metrics,
                 paths=paths,
-                extra=payload,
+                extra={
+                    **payload,
+                    "solute_cosmo_files": [
+                        str(cosmo_dir / name) for name in payload["solute_cosmo_files"]
+                    ],
+                    "solvent_cosmo_file": str(
+                        cosmo_dir / payload["solvent_cosmo_file"]
+                    ),
+                    "water_cosmo_file": str(cosmo_dir / payload["water_cosmo_file"]),
+                },
             )
         except Exception as exc:  # pragma: no cover - defensive guard
             error = exc
@@ -254,7 +349,9 @@ class CosmoRSWorkflow(Workflow):
             {
                 "standard_state": self.config.standard_state,
                 "compute_backend": job.backend,
-                "n_conformers": getattr(result_obj, "metrics", {}).get("n_conformers", self.config.n_confs),
+                "n_conformers": getattr(result_obj, "metrics", {}).get(
+                    "n_conformers", self.config.n_confs
+                ),
                 "ligand_sdf": str(self.config.ligand_sdf),
                 "solvent_sdf": str(self.config.solvent_sdf),
                 "random_seed": self.config.random_seed,
@@ -266,7 +363,12 @@ class CosmoRSWorkflow(Workflow):
         job.finished_at = finished_at
         job.status = result_obj.status if result_obj else JobStatus.FAILED
         job.save_metadata(run_dir / "metadata.json")
-        update_status(job.id, job.status, finished_at=finished_at, registry_path=self.config.registry_path)
+        update_status(
+            job.id,
+            job.status,
+            finished_at=finished_at,
+            registry_path=self.config.registry_path,
+        )
 
         if result_obj is not None:
             result_obj.save(results_dir / "result_record.json")
